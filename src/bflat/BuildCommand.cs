@@ -586,7 +586,7 @@ internal class BuildCommand : CommandBase
         }
         else
         {
-            mdBlockingPolicy = new FullyBlockedMetadataBlockingPolicy();
+            mdBlockingPolicy = new SpanMetadataBlockingPolicy();
             resBlockingPolicy = new FullyBlockedManifestResourceBlockingPolicy();
         }
         DynamicInvokeThunkGenerationPolicy invokeThunkGenerationPolicy = new DefaultDynamicInvokeThunkGenerationPolicy();

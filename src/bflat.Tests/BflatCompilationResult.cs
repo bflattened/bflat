@@ -22,13 +22,14 @@ namespace bflat.Tests
             }
 
             string stdOut = p.StandardOutput.ReadToEnd();
+            string stdErr = p.StandardError.ReadToEnd();
             
+            Assert.True(p.ExitCode == 0, $"Non-zero exit code: {p.ExitCode}\nStdout:\n{stdOut}\nStderr:\n{stdErr}");
+
             if (expectedOutput != null)
             {
                 Assert.Equal(expectedOutput, stdOut);
             }
-
-            Assert.Equal(0, p.ExitCode);
         }
 
     }
