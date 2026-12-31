@@ -32,8 +32,8 @@ static void Merge(string directory)
     int expectedFiles = 0;
     foreach (string subDirectory in Directory.EnumerateDirectories(directory))
     {
-        // x86 Windows is hacked up
-        if (subDirectory.Contains("x86") && subDirectory.Contains("windows"))
+        // UEFI only has zerolib, which bflat matches by name in the UEFI directories.
+        if (Path.GetFileName(subDirectory) == "uefi")
             continue;
 
         expectedFiles++;
