@@ -34,6 +34,7 @@ using Microsoft.CodeAnalysis;
 using ILCompiler;
 using ILCompiler.Dataflow;
 
+using Internal.Text;
 using Internal.TypeSystem;
 using Internal.IL;
 using Internal.TypeSystem.Ecma;
@@ -308,7 +309,8 @@ internal class BuildCommand : CommandBase
         string isaArg = result.GetValueForOption(TargetIsaOption);
         InstructionSetSupport instructionSetSupport = Helpers.ConfigureInstructionSetSupport(isaArg, maxVectorTBitWidth: 0, isVectorTOptimistic: false, targetArchitecture, tsTargetOs,
                 "Unrecognized instruction set {0}", "Unsupported combination of instruction sets: {0}/{1}", logger,
-                optimizingForSize: optimizationMode == OptimizationMode.PreferSize);
+                allowOptimistic: optimizationMode != OptimizationMode.PreferSize,
+                isReadyToRun: false);
 
         bool disableReflection = result.GetValueForOption(NoReflectionOption);
         bool disableStackTraceData = result.GetValueForOption(NoStackTraceDataOption) || stdlib != StandardLibType.DotNet;
@@ -422,11 +424,11 @@ internal class BuildCommand : CommandBase
 
         List<string> initAssemblies = new List<string> { "System.Private.CoreLib" };
 
-        if (!disableReflection && !disableStackTraceData)
+        if (!disableReflection || !disableStackTraceData)
             initAssemblies.Add("System.Private.StackTraceMetadata");
 
         initAssemblies.Add("System.Private.TypeLoader");
-        initAssemblies.Add("System.Private.Reflection.Execution");
+        initAssemblies.Add(disableReflection ? "System.Private.DisabledReflection" : "System.Private.Reflection.Execution");
 
         // Build a list of assemblies that have an initializer that needs to run before
         // any user code runs.
@@ -446,7 +448,8 @@ internal class BuildCommand : CommandBase
 
         CompilationModuleGroup compilationGroup;
         List<ICompilationRootProvider> compilationRoots = new List<ICompilationRootProvider>();
-        TypeMapManager typeMapManager = new UsageBasedTypeMapManager(TypeMapMetadata.CreateFromAssembly((EcmaAssembly)compiledAssembly, typeSystemContext));
+        TypeMapManager typeMapManager = new UsageBasedTypeMapManager(TypeMapMetadata.CreateFromAssembly(
+            (EcmaAssembly)compiledAssembly, typeSystemContext.GeneratedAssembly, TypeMapAssemblyTargetsMode.Traverse));
 
         compilationRoots.Add(new UnmanagedEntryPointsRootProvider(compiledAssembly));
 
@@ -455,10 +458,11 @@ internal class BuildCommand : CommandBase
             compilationRoots.Add(new RuntimeConfigurationRootProvider("g_compilerEmbeddedSettingsBlob", Array.Empty<string>()));
             compilationRoots.Add(new RuntimeConfigurationRootProvider("g_compilerEmbeddedKnobsBlob", Array.Empty<string>()));
             compilationRoots.Add(new ExpectedIsaFeaturesRootProvider(instructionSetSupport));
+            compilationRoots.Add(new ManagedDataDescriptorProvider());
         }
         else
         {
-            compilationRoots.Add(new GenericRootProvider<object>(null, (_, rooter) => rooter.RootReadOnlyDataBlob(new byte[4], 4, "Trap threads", "RhpTrapThreads", exportHidden: true)));
+            compilationRoots.Add(new GenericRootProvider<object>(null, (_, rooter) => rooter.RootReadOnlyDataBlob(new byte[4], 4, "Trap threads", new Utf8String("RhpTrapThreads"u8), exportHidden: true)));
         }
 
         if (!nativeLib)
@@ -552,6 +556,12 @@ internal class BuildCommand : CommandBase
             featureSwitches.Add("System.Diagnostics.StackTrace.IsSupported", false);
         }
 
+        if (disableReflection)
+        {
+            featureSwitches.Add("System.Reflection", false);
+            featureSwitches.Add("System.Reflection.IsReflectionExecutionAvailable", false);
+        }
+
         foreach (var featurePair in result.GetValueForOption(FeatureSwitchOption))
         {
             int index = featurePair.IndexOf('=');
@@ -571,7 +581,7 @@ internal class BuildCommand : CommandBase
         ilProvider = new SubstitutedILProvider(ilProvider, substitutionProvider, new DevirtualizationManager());
 
         var stackTracePolicy = !disableStackTraceData ?
-            (StackTraceEmissionPolicy)new EcmaMethodStackTraceEmissionPolicy() : new NoStackTraceEmissionPolicy();
+            (StackTraceEmissionPolicy)new EcmaMethodStackTraceEmissionPolicy(includeLineNumbers: false) : new NoStackTraceEmissionPolicy();
 
         MetadataBlockingPolicy mdBlockingPolicy;
         ManifestResourceBlockingPolicy resBlockingPolicy;
@@ -694,11 +704,7 @@ internal class BuildCommand : CommandBase
 
             builder.UseTypeMapManager(scanResults.GetTypeMapManager());
 
-            substitutions.AppendFrom(scanResults.GetBodyAndFieldSubstitutions());
-
-            substitutionProvider = new SubstitutionProvider(logger, featureSwitches, substitutions);
-
-            ilProvider = new SubstitutedILProvider(unsubstitutedILProvider, substitutionProvider, devirtualizationManager, metadataManager);
+            ilProvider = new SubstitutedILProvider(unsubstitutedILProvider, substitutionProvider, devirtualizationManager, metadataManager, scanResults.GetAnalysisCharacteristics());
 
             // Use a more precise IL provider that uses whole program analysis for dead branch elimination
             builder.UseILProvider(ilProvider);
@@ -775,7 +781,7 @@ internal class BuildCommand : CommandBase
             foreach (var compilationRoot in compilationRoots)
             {
                 if (compilationRoot is UnmanagedEntryPointsRootProvider provider && !provider.Hidden)
-                    defFileWriter.AddExportedMethods(provider.ExportedMethods);
+                    defFileWriter.AddExportedMethods(provider.ExportedMethods, compilationResults);
             }
 
             defFileWriter.EmitExportedMethods();
@@ -863,8 +869,8 @@ internal class BuildCommand : CommandBase
                 ldArgs.Append("/debug ");
             if (stdlib == StandardLibType.DotNet)
             {
-                ldArgs.Append("Runtime.WorkstationGC.lib System.IO.Compression.Native.Aot.lib System.Globalization.Native.Aot.lib aotminipal.lib zlibstatic.lib brotlicommon.lib brotlienc.lib brotlidec.lib standalonegc-disabled.lib ");
-                if (targetArchitecture == TargetArchitecture.X64)
+                ldArgs.Append("Runtime.WorkstationGC.lib System.IO.Compression.Native.Aot.lib System.Globalization.Native.Aot.lib aotminipal.lib zlibstatic.lib brotlicommon.lib brotlienc.lib brotlidec.lib zstd_static.lib standalonegc-disabled.lib synchronization.lib ");
+                if (targetArchitecture is TargetArchitecture.X64 or TargetArchitecture.ARM64)
                     ldArgs.Append("Runtime.VxsortDisabled.lib ");
             }
             else
@@ -882,7 +888,7 @@ internal class BuildCommand : CommandBase
             {
                 if (targetArchitecture != TargetArchitecture.X86)
                     ldArgs.Append("sokol.lib ");
-                ldArgs.Append("advapi32.lib bcrypt.lib crypt32.lib iphlpapi.lib kernel32.lib mswsock.lib ncrypt.lib normaliz.lib  ntdll.lib ole32.lib oleaut32.lib user32.lib version.lib ws2_32.lib shell32.lib Secur32.Lib ");
+                ldArgs.Append("advapi32.lib bcrypt.lib crypt32.lib iphlpapi.lib kernel32.lib mswsock.lib ncrypt.lib normaliz.lib  ntdll.lib ole32.lib oleaut32.lib user32.lib version.lib ws2_32.lib shell32.lib secur32.lib ");
 
                 if (libc != "none")
                 {
@@ -982,7 +988,7 @@ internal class BuildCommand : CommandBase
                 if (stdlib == StandardLibType.DotNet)
                 {
                     ldArgs.Append("-lstdc++compat -lRuntime.WorkstationGC -lSystem.IO.Compression.Native -lSystem.Security.Cryptography.Native.OpenSsl -laotminipal -lz -lstandalonegc-disabled ");
-                    if (targetArchitecture == TargetArchitecture.X64)
+                    if (targetArchitecture is TargetArchitecture.X64 or TargetArchitecture.ARM64)
                         ldArgs.Append("-lRuntime.VxsortDisabled ");
                     if (libc != "bionic")
                         ldArgs.Append("-lSystem.Globalization.Native -lSystem.Net.Security.Native ");
