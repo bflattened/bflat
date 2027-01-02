@@ -995,6 +995,7 @@ internal class BuildCommand : CommandBase
                 }
                 else if (stdlib == StandardLibType.Zero)
                 {
+                    ldArgs.Append("-laotminipal ");
                     if (targetArchitecture == TargetArchitecture.ARM64)
                         ldArgs.Append($"\"{firstLib}/libzerolibnative.o\" ");
                 }
