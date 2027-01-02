@@ -50,6 +50,7 @@ namespace Internal.Runtime.CompilerHelpers
     {
         static void ThrowIndexOutOfRangeException() => Environment.FailFast(null);
         static void ThrowDivideByZeroException() => Environment.FailFast(null);
+        static void ThrowOverflowException() => Environment.FailFast(null);
         static void ThrowPlatformNotSupportedException() => Environment.FailFast(null);
     }
 

@@ -216,3 +216,46 @@ jobs:
           asset_path: layouts/linux-glibc-arm64-symbols.tar.gz
           asset_name: bflat-${{ github.event.inputs.version }}-linux-glibc-arm64-debugsymbols.tar.gz
           asset_content_type: application/gzip
+
+  test_samples:
+    needs: build_and_test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - vm: windows-latest
+            layout: windows-x64
+            archive: windows-x64.zip
+          - vm: windows-11-arm
+            layout: windows-arm64
+            archive: windows-arm64.zip
+          - vm: ubuntu-latest
+            layout: linux-glibc-x64
+            archive: linux-glibc-x64.tar.gz
+          - vm: ubuntu-24.04-arm
+            layout: linux-glibc-arm64
+            archive: linux-glibc-arm64.tar.gz
+    runs-on: ${{ matrix.vm }}
+    name: Test samples ${{ matrix.layout }}
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+      - name: Setup dotnet
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+      - name: Download bflat
+        uses: actions/download-artifact@v4
+        with:
+          name: bflat-${{ matrix.layout }}.zip
+          path: artifacts
+      - name: Extract bflat (Windows)
+        if: runner.os == 'Windows'
+        run: Expand-Archive artifacts/${{ matrix.archive }} -DestinationPath bflat
+      - name: Extract bflat (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir bflat
+          tar -xzf artifacts/${{ matrix.archive }} -C bflat
+      - name: Build and run samples
+        run: dotnet run .github/test-samples.cs -- bflat samples
